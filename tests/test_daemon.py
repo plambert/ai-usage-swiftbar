@@ -254,6 +254,10 @@ class ParseResetTests(unittest.TestCase):
         ts = daemon.parse_reset("Jan 2 at 10am", LA, self.at(2026, 12, 30, 9, 0))
         self.assertEqual(self.fields(ts)[0], 2027)
 
+    def test_leap_day_skips_the_years_without_one(self):
+        ts = daemon.parse_reset("Feb 29 at 10am", LA, self.at(2028, 2, 25, 9, 0))
+        self.assertEqual(self.fields(ts), (2028, 2, 29, 10, 0))
+
     def test_unparseable(self):
         self.assertIsNone(daemon.parse_reset("", LA))
         self.assertIsNone(daemon.parse_reset("sometime soon", LA))

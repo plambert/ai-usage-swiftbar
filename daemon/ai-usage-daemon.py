@@ -426,30 +426,25 @@ def _zone(name):
 def parse_reset(text, tz_name, now=None):
     """Epoch for a reset string like "Sep 26 at 10am", or None.
 
-    Claude omits the year, so pick the one that lands closest to now.
+    Claude omits the year, so try each nearby year and keep the closest fit.
+    Python 3.15 rejects %d without %Y, so the year goes into the input.
     """
     text = (text or "").strip()
     if not text:
-        return None
-    for fmt in RESET_FORMATS:
-        try:
-            stamp = datetime.datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        break
-    else:
         return None
     zone = _zone(tz_name)
     now = time.time() if now is None else now
     reference = datetime.datetime.fromtimestamp(now, zone)
     best = None
     for year in (reference.year - 1, reference.year, reference.year + 1):
-        try:
-            ts = stamp.replace(year=year, tzinfo=zone).timestamp()
-        except ValueError:
-            continue
-        if best is None or abs(ts - now) < abs(best - now):
-            best = ts
+        for fmt in RESET_FORMATS:
+            try:
+                stamp = datetime.datetime.strptime("%d %s" % (year, text), "%Y " + fmt)
+            except ValueError:
+                continue
+            ts = stamp.replace(tzinfo=zone).timestamp()
+            if best is None or abs(ts - now) < abs(best - now):
+                best = ts
     return best
 
 
