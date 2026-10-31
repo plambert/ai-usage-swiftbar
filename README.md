@@ -92,8 +92,9 @@ plugins read them at start, so SwiftBar restarts the plugin when they change.
 | both | `AI_USAGE_DATA_DIR` | empty | Daemon data directory, if not the default |
 
 Some Max plans have no session limit. When Claude reports none, the Claude menu drops the
-session line and the announce item, and the menu bar shows the highest weekly percentage
-instead of the session one.
+session line and the announce item, and the menu bar shows the "all models" weekly percentage
+instead of the session one. Per-model limits such as Fable stay out of the menu bar, because
+they cap one model rather than the account.
 
 The Claude session line's tooltip describes the session before this one, for example
 "Last session: 12% used - reset 1h15m ago". It reads "just reset" for the first minute. Before

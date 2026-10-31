@@ -199,9 +199,25 @@ class ClaudeRenderTests(unittest.TestCase):
         self.assertNotIn(clp.ANNOUNCE_LABEL, joined)
         self.assertEqual(out[2], "Weekly usage")
 
+    def test_title_ignores_per_model_limits(self):
+        data = json.loads(json.dumps(CL_DATA))
+        data["session"] = None
+        data["weekly"][1]["percent"] = 93          # Fable above all models
+        write_snapshot(self.dir, "claude", data)
+        out = clp.render_once(cl_config(self.dir), NOW)
+        self.assertTrue(out[0].startswith("8% ⚠️ | templateImage="))
+
     def test_title_falls_back_to_a_question_mark(self):
         data = json.loads(json.dumps(CL_DATA))
         data["session"], data["weekly"] = None, []
+        write_snapshot(self.dir, "claude", data)
+        out = clp.render_once(cl_config(self.dir), NOW)
+        self.assertTrue(out[0].startswith("? | templateImage="))
+
+    def test_title_needs_the_all_models_label(self):
+        data = json.loads(json.dumps(CL_DATA))
+        data["session"] = None
+        data["weekly"] = [dict(data["weekly"][1])]  # Fable only
         write_snapshot(self.dir, "claude", data)
         out = clp.render_once(cl_config(self.dir), NOW)
         self.assertTrue(out[0].startswith("? | templateImage="))

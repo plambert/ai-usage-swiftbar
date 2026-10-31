@@ -34,6 +34,7 @@ SOURCE = "claude"
 
 URL_USAGE = "https://claude.ai/new#settings/usage"
 
+ALL_MODELS = "all models"
 WEEK_SECONDS = 7 * 86400
 ON_TRACK_POINTS = 5
 
@@ -314,13 +315,17 @@ def limit_line(limit, cfg, tooltip=None):
 
 
 def title_percent(usage):
-    """The session figure, or the highest weekly one when no session limit is tracked."""
+    """The session figure, or the all-models weekly one when no session limit is tracked.
+
+    Per-model limits stay out of the menu bar, because they cap one model
+    rather than the account.
+    """
     session = usage.get("session")
     if session:
         return session["percent"]
-    weekly = usage.get("weekly") or []
-    if weekly:
-        return max(w["percent"] for w in weekly)
+    for limit in usage.get("weekly") or []:
+        if (limit.get("label") or "").strip().lower() == ALL_MODELS:
+            return limit["percent"]
     return None
 
 
