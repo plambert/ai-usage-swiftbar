@@ -96,11 +96,21 @@ class BurnRateTests(unittest.TestCase):
         self.assertTrue(all(used is None for _, used, _ in rates))
 
 
-class OpenRouterSourceTests(unittest.TestCase):
+class NoKeychainMixin:
+    """Keeps the developer's own keychain out of the source tests."""
+
+    def ignore_keychain(self):
+        patcher = mock.patch.object(daemon, "keychain_read", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class OpenRouterSourceTests(NoKeychainMixin, unittest.TestCase):
     def setUp(self):
         self.data_dir = tempfile.mkdtemp()
         self.cfg = daemon.load_config("/nonexistent")
         self.cfg["openrouter"]["key_ref"] = "op://V/I/F"
+        self.ignore_keychain()
 
     def test_resolves_key_once_and_polls(self):
         src = daemon.OpenRouterSource(self.cfg, self.data_dir)
@@ -173,6 +183,92 @@ class OpenRouterSourceTests(unittest.TestCase):
                 mock.patch.object(daemon, "fetch_keys", return_value=[]):
             data = src.poll(now)
         self.assertIsNone(data["used_today"])
+
+
+class KeychainKeyTests(NoKeychainMixin, unittest.TestCase):
+    def setUp(self):
+        self.data_dir = tempfile.mkdtemp()
+        self.cfg = daemon.load_config("/nonexistent")
+        self.cfg["openrouter"]["key_ref"] = "op://V/I/F"
+
+    def source(self):
+        return daemon.OpenRouterSource(self.cfg, self.data_dir)
+
+    def test_cached_key_skips_op(self):
+        src = self.source()
+        with mock.patch.object(daemon, "keychain_read", return_value="cached-key"), \
+                mock.patch.object(daemon, "resolve_secret") as resolve, \
+                mock.patch.object(daemon, "log"):
+            src.ensure_key()
+        resolve.assert_not_called()
+        self.assertEqual(src.key, "cached-key")
+        self.assertEqual(src.key_source, "keychain")
+
+    def test_op_runs_when_the_keychain_is_empty(self):
+        src = self.source()
+        self.ignore_keychain()
+        with mock.patch.object(daemon, "resolve_secret", return_value="op-key"), \
+                mock.patch.object(daemon, "log"):
+            src.ensure_key()
+        self.assertEqual(src.key, "op-key")
+        self.assertEqual(src.key_source, "op")
+
+    def test_auth_failure_drops_the_cached_key(self):
+        src = self.source()
+        with mock.patch.object(daemon, "keychain_read", return_value="stale-key"), \
+                mock.patch.object(daemon, "keychain_delete") as delete, \
+                mock.patch.object(daemon, "fetch_credits",
+                                  side_effect=daemon.SourceError("HTTP 401", auth=True)), \
+                mock.patch.object(daemon, "log"):
+            with self.assertRaises(daemon.SourceError):
+                src.poll(1_700_000_000)
+        delete.assert_called_once()
+        self.assertIsNone(src.key)
+        self.assertIsNone(src.key_source)
+
+    def test_auth_failure_keeps_the_keychain_when_op_supplied_the_key(self):
+        src = self.source()
+        self.ignore_keychain()
+        with mock.patch.object(daemon, "keychain_delete") as delete, \
+                mock.patch.object(daemon, "resolve_secret", return_value="op-key"), \
+                mock.patch.object(daemon, "fetch_credits",
+                                  side_effect=daemon.SourceError("HTTP 401", auth=True)), \
+                mock.patch.object(daemon, "log"):
+            with self.assertRaises(daemon.SourceError):
+                src.poll(1_700_000_000)
+        delete.assert_not_called()
+
+    def test_op_failure_suggests_storing_the_key(self):
+        src = self.source()
+        self.ignore_keychain()
+        with mock.patch.object(daemon, "resolve_secret",
+                               side_effect=daemon.SourceError("1Password: not signed in")), \
+                mock.patch.object(daemon, "log"):
+            with self.assertRaises(daemon.SourceError) as caught:
+                src.ensure_key()
+        self.assertIn("--store-key", str(caught.exception.actions[-1]))
+
+    def test_store_key_writes_what_op_returned(self):
+        with mock.patch.object(daemon, "resolve_secret", return_value="fresh-key"), \
+                mock.patch.object(daemon, "keychain_write") as write, \
+                mock.patch.object(daemon, "log"):
+            self.assertEqual(daemon.store_key(self.cfg), 0)
+        write.assert_called_once_with("fresh-key")
+
+    def test_store_key_reports_a_failure(self):
+        with mock.patch.object(daemon, "resolve_secret",
+                               side_effect=daemon.SourceError("1Password: not signed in")), \
+                mock.patch.object(daemon, "keychain_write") as write, \
+                mock.patch.object(daemon, "log"):
+            self.assertEqual(daemon.store_key(self.cfg), 1)
+        write.assert_not_called()
+
+    def test_write_then_read_round_trip(self):
+        with mock.patch.object(daemon.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stderr=b"")
+            daemon.keychain_write("abc")
+        self.assertEqual(run.call_args[1]["input"], b"abc\nabc\n")
+        self.assertNotIn("abc", " ".join(run.call_args[0][0]))
 
 
 class SpendSinceTests(unittest.TestCase):

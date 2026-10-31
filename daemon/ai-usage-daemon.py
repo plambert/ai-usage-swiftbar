@@ -52,6 +52,15 @@ BURN_WINDOWS = ((3600, "1h"), (86400, "24h"), (7 * 86400, "7d"))
 # raise a fresh one on the retry.
 OP_TIMEOUT = 120
 OP_CANDIDATES = ("/opt/homebrew/bin/op", "/usr/local/bin/op")
+
+# macOS 27 denies a launchd agent access to the 1Password group container, so
+# `op` cannot find the desktop app integration and reports no configured
+# accounts. The login keychain stays readable, so --store-key resolves the key
+# from a terminal and caches it here for the daemon to read.
+SECURITY_PATH = "/usr/bin/security"
+KEYCHAIN_SERVICE = "ai-usage-swiftbar"
+KEYCHAIN_ACCOUNT = "openrouter"
+KEYCHAIN_TIMEOUT = 20
 CLAUDE_TIMEOUT = 60
 CLAUDE_CANDIDATES = (
     os.path.expanduser("~/.local/bin/claude"),
@@ -185,6 +194,54 @@ def classify_op_failure(stderr, op, ref):
     return "1Password: %s" % text, [
         ("Test it in Terminal", {"bash": op, "param1": "read", "param2": ref, "terminal": "true"}),
     ]
+
+
+def keychain_read():
+    """The cached key, or None when no item exists."""
+    try:
+        proc = subprocess.run(
+            [SECURITY_PATH, "find-generic-password", "-a", KEYCHAIN_ACCOUNT,
+             "-s", KEYCHAIN_SERVICE, "-w"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=KEYCHAIN_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace").strip() or None
+
+
+def keychain_write(secret):
+    """Stores the key, replacing any existing item.
+
+    security prompts twice for a password read from stdin, so send it twice.
+    Passing it on the command line would expose it in the process list.
+    """
+    try:
+        proc = subprocess.run(
+            [SECURITY_PATH, "add-generic-password", "-U", "-a", KEYCHAIN_ACCOUNT,
+             "-s", KEYCHAIN_SERVICE, "-l", KEYCHAIN_SERVICE, "-w"],
+            input=("%s\n%s\n" % (secret, secret)).encode("utf-8"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=KEYCHAIN_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SourceError("could not run %s: %s" % (SECURITY_PATH, exc)) from None
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise SourceError("keychain write failed: %s" % (detail[-1] if detail else "unknown error"))
+
+
+def keychain_delete():
+    try:
+        subprocess.run(
+            [SECURITY_PATH, "delete-generic-password", "-a", KEYCHAIN_ACCOUNT,
+             "-s", KEYCHAIN_SERVICE],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=KEYCHAIN_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def resolve_secret(ref, op_path=""):
@@ -327,6 +384,7 @@ class OpenRouterSource:
         self.op_path = (cfg.get("op_path") or "").strip()
         self.history_file = os.path.join(data_dir, "openrouter-history.json")
         self.key = None
+        self.key_source = None
         self.keys_cache = {"ts": 0, "data": []}
         self.history = [h for h in read_json(self.history_file).get("history", [])
                         if isinstance(h, list) and len(h) == 3]
@@ -341,17 +399,33 @@ class OpenRouterSource:
         if ref != self.key_ref:
             log("openrouter: key_ref changed in config")
             self.key_ref = ref
-            self.key = None
+            self.key, self.key_source = None, None
+
+    def store_key_action(self):
+        return ("Re-store the key: make set-key (or ai-usage-daemon.py --store-key)",
+                {"bash": sys.executable, "param1": os.path.abspath(__file__),
+                 "param2": "--config", "param3": self.config_path or DEFAULT_CONFIG,
+                 "param4": "--store-key", "terminal": "true"})
 
     def ensure_key(self):
         self.refresh_settings()
         if self.key:
             return
         if self.key_override:
-            self.key = self.key_override
+            self.key, self.key_source = self.key_override, "env"
+            return
+        cached = keychain_read()
+        if cached:
+            log("OpenRouter key read from the keychain")
+            self.key, self.key_source = cached, "keychain"
             return
         log("resolving OpenRouter key from 1Password")
-        self.key = resolve_secret(self.key_ref, self.op_path)
+        try:
+            self.key = resolve_secret(self.key_ref, self.op_path)
+        except SourceError as exc:
+            exc.actions.append(list(self.store_key_action()))
+            raise
+        self.key_source = "op"
         log("OpenRouter key resolved")
 
     def poll(self, now):
@@ -361,7 +435,10 @@ class OpenRouterSource:
         except SourceError as exc:
             if exc.auth:
                 log("OpenRouter auth failure (%s); key will be re-resolved" % exc)
-                self.key = None
+                if self.key_source == "keychain":
+                    keychain_delete()
+                    log("removed the stale OpenRouter key from the keychain")
+                self.key, self.key_source = None, None
             raise
         self.history.append([int(now), total, usage])
         self.history = [h for h in self.history if h[0] >= now - HISTORY_KEEP_SECONDS]
@@ -648,15 +725,37 @@ def build_sources(cfg, data_dir, only=None, config_path=None):
     return sources
 
 
+def store_key(cfg):
+    """Resolves the key with op and caches it in the login keychain.
+
+    Run this from a terminal. A launchd agent cannot reach 1Password.
+    """
+    section = cfg.get("openrouter", {})
+    try:
+        secret = resolve_secret((section.get("key_ref") or "").strip(),
+                                (cfg.get("op_path") or "").strip())
+        keychain_write(secret)
+    except SourceError as exc:
+        log("could not store the OpenRouter key: %s" % exc)
+        return 1
+    log("OpenRouter key cached in the login keychain (%s/%s)"
+        % (KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", default=os.environ.get("AI_USAGE_CONFIG", DEFAULT_CONFIG))
     parser.add_argument("--data-dir", default=os.environ.get("AI_USAGE_DATA_DIR", DEFAULT_DATA_DIR))
     parser.add_argument("--once", action="store_true", help="poll each source once and exit")
     parser.add_argument("--source", choices=("openrouter", "claude"), help="run only this source")
+    parser.add_argument("--store-key", action="store_true",
+                        help="resolve the OpenRouter key with op and cache it in the login keychain")
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
+    if args.store_key:
+        return store_key(cfg)
     os.makedirs(args.data_dir, exist_ok=True)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

@@ -13,7 +13,7 @@ PLUGINS    := openrouter-credits.stream.py claude-usage.stream.py
 UID        := $(shell id -u)
 
 .PHONY: all test run-local install install-daemon install-plugins uninstall \
-        uninstall-daemon uninstall-plugins restart stop status logs icons
+        uninstall-daemon uninstall-plugins restart stop status logs icons set-key
 
 all: test
 
@@ -59,6 +59,14 @@ uninstall-daemon:
 
 uninstall-plugins:
 	@for p in $(PLUGINS); do rm -f "$(PLUGIN_DIR)/$$p"; done
+
+# Resolves the OpenRouter key with op and caches it in the login keychain.
+# Run this from a terminal: macOS denies a launchd agent access to the
+# 1Password group container, so the daemon cannot reach op itself. Rerun it
+# after the key rotates.
+set-key:
+	$(PYTHON) "$(DAEMON)" --config "$(CONFIG)" --store-key
+	-launchctl kickstart -k gui/$(UID)/$(LABEL)
 
 restart:
 	launchctl kickstart -k gui/$(UID)/$(LABEL)

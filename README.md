@@ -35,6 +35,12 @@ launchd ──▶ ai-usage-daemon.py ──▶ ~/Library/Application Support/ai-
   stays current. It never contacts OpenRouter, Claude, or 1Password.
 * "Refresh now" in a dropdown touches `refresh-<source>` in the data directory; the daemon
   notices within a second and polls. "Restart daemon" runs `launchctl kickstart -k`.
+* The OpenRouter key comes from the login keychain. macOS 27 denies a launchd agent access to
+  the 1Password group container, so `op` inside the daemon reports no configured accounts.
+  `make set-key` runs in your terminal, where that access works, resolves the key with `op` and
+  caches it under `ai-usage-swiftbar/openrouter`. The daemon falls back to `op` when the
+  keychain holds nothing, which still works where macOS permits it. An HTTP 401 drops the
+  cached key so a rotated key cannot stick.
 * Failure classification is the same as before: the last good value stays in the menu bar in
   gray with a warning mark, and the dropdown shows the error plus an action line (sign in to
   1Password, approve the pending request, check the reference, and so on). If the snapshot's
@@ -54,17 +60,19 @@ launchd ──▶ ai-usage-daemon.py ──▶ ~/Library/Application Support/ai-
 
 ```bash
 make install
+make set-key
 ```
 
 `install-daemon` copies the daemon to `~/.local/libexec/ai-usage-swiftbar/`, writes
 `~/.config/ai-usage-swiftbar/config.json` from `config.example.json` if it does not exist,
 renders `~/Library/LaunchAgents/net.plambert.ai-usage-swiftbar.plist` from the template, and
-loads it with `launchctl bootstrap`. Loading starts the daemon, which resolves the OpenRouter key:
-expect one 1Password approval prompt. `install-plugins` copies both plugins into the SwiftBar
+loads it with `launchctl bootstrap`. `install-plugins` copies both plugins into the SwiftBar
 plugin directory.
 
-Set `openrouter.key_ref` in the config file before or right after installing; the daemon
-retries with backoff and picks up a corrected reference only on restart (`make restart`).
+Set `openrouter.key_ref` in the config file before running `make set-key`. That target resolves
+the key with `op` and caches it in your login keychain, so expect one 1Password approval prompt.
+Rerun it after the key rotates. The daemon retries with backoff and picks up a corrected
+reference only on restart (`make restart`).
 
 ```json
 {
