@@ -188,6 +188,24 @@ class ClaudeRenderTests(unittest.TestCase):
         self.assertIn("--Last 24h · 1777 requests · 5 sessions", out)
         self.assertIn("Updated %s (just now)" % clp.clock(NOW), "\n".join(out))
 
+    def test_no_session_limit_uses_the_weekly_percentage(self):
+        data = json.loads(json.dumps(CL_DATA))
+        data["session"] = None
+        write_snapshot(self.dir, "claude", data)
+        out = clp.render_once(cl_config(self.dir), NOW)
+        self.assertTrue(out[0].startswith("8% | templateImage="))
+        joined = "\n".join(out)
+        self.assertNotIn("Current session", joined)
+        self.assertNotIn(clp.ANNOUNCE_LABEL, joined)
+        self.assertEqual(out[2], "Weekly usage")
+
+    def test_title_falls_back_to_a_question_mark(self):
+        data = json.loads(json.dumps(CL_DATA))
+        data["session"], data["weekly"] = None, []
+        write_snapshot(self.dir, "claude", data)
+        out = clp.render_once(cl_config(self.dir), NOW)
+        self.assertTrue(out[0].startswith("? | templateImage="))
+
     def test_weekly_threshold_adds_triangle(self):
         data = json.loads(json.dumps(CL_DATA))
         data["weekly"][1]["percent"] = 80

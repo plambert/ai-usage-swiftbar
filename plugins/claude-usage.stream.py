@@ -313,9 +313,20 @@ def limit_line(limit, cfg, tooltip=None):
     return line(limit_text(limit), **params)
 
 
-def title_line(usage, cfg, stale):
+def title_percent(usage):
+    """The session figure, or the highest weekly one when no session limit is tracked."""
     session = usage.get("session")
-    text = "%d%%" % session["percent"] if session else "?"
+    if session:
+        return session["percent"]
+    weekly = usage.get("weekly") or []
+    if weekly:
+        return max(w["percent"] for w in weekly)
+    return None
+
+
+def title_line(usage, cfg, stale):
+    percent = title_percent(usage)
+    text = "?" if percent is None else "%d%%" % percent
     if any(w["percent"] >= cfg.warn_percent for w in usage.get("weekly") or []):
         text += " ⚠️"
     if stale:
@@ -383,7 +394,8 @@ def render(cfg, now, snap):
 
     out.append(line("Usage settings", href=URL_USAGE))
     out.append(line("Updated %s (%s)" % (clock(fetched_at), relative(now - fetched_at))))
-    out.append(announce_line(cfg))
+    if usage.get("session"):
+        out.append(announce_line(cfg))
     out.extend(daemon_lines(cfg))
     return out
 

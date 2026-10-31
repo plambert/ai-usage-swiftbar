@@ -91,6 +91,10 @@ plugins read them at start, so SwiftBar restarts the plugin when they change.
 | Claude | `CLAUDE_USAGE_WARN_PERCENT` | `80` | Weekly percentage that adds the warning triangle |
 | both | `AI_USAGE_DATA_DIR` | empty | Daemon data directory, if not the default |
 
+Some Max plans have no session limit. When Claude reports none, the Claude menu drops the
+session line and the announce item, and the menu bar shows the highest weekly percentage
+instead of the session one.
+
 The Claude session line's tooltip describes the session before this one, for example
 "Last session: 12% used - reset 1h15m ago". It reads "just reset" for the first minute. Before
 any reset has been recorded the tooltip falls back to the next reset time.
