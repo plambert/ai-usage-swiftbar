@@ -437,6 +437,23 @@ class ClaudeWeeklyPaceTests(unittest.TestCase):
         row = self.weekly_row(50, reset_ts=NOW + HALF_WEEK)
         self.assertIn("3.5 of 7 days in, 50% expected - on track", row)
 
+    def test_reported_day_count_sets_the_window(self):
+        data = json.loads(json.dumps(CL_DATA))
+        data["session"] = None
+        data["weekly"] = [{"label": "all models", "percent": 50,
+                           "reset": "Dec 12 at 9am", "tz": "America/Los_Angeles",
+                           "reset_ts": NOW + 7 * 86400, "day": 7, "days": 14}]
+        write_snapshot(self.dir, "claude", data)
+        out = clp.render_once(cl_config(self.dir), NOW)
+        row = next(r for r in out if r.startswith("All models:"))
+        self.assertIn("7.0 of 14 days in, 50% expected - on track", row)
+
+    def test_window_defaults_to_a_week(self):
+        self.assertEqual(clp.limit_window({}), clp.WEEK_SECONDS)
+        self.assertEqual(clp.limit_window({"days": None}), clp.WEEK_SECONDS)
+        self.assertEqual(clp.limit_window({"days": 0}), clp.WEEK_SECONDS)
+        self.assertEqual(clp.limit_window({"days": 14}), 14 * 86400)
+
     def test_elapsed_never_runs_past_the_week(self):
         row = self.weekly_row(99, start=NOW - 9 * 86400)
         self.assertIn("7.0 of 7 days in, 100% expected - on track", row)

@@ -463,10 +463,11 @@ class OpenRouterSource:
 # --------------------------------------------------------------------------
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_LIMIT = re.compile(
-    r"^Current (?P<scope>session|week \((?P<model>[^)]*)\))\s*:\s*(?P<pct>\d+)% used"
-    r"(?:\s*·\s*resets\s+(?P<reset>.+?))?\s*$"
+_LIMIT_HEAD = re.compile(
+    r"^Current (?P<scope>session|week \((?P<model>[^)]*)\))\s*:\s*(?P<pct>\d+)% used$"
 )
+_LIMIT_DAY = re.compile(r"^day\s+(?P<day>\d+)\s+of\s+(?P<days>\d+)$")
+_LIMIT_RESET = re.compile(r"^resets\s+(?P<reset>.+)$")
 _TZ_SUFFIX = re.compile(r"\s*\(([A-Za-z_]+/[A-Za-z_]+(?:/[A-Za-z_]+)?)\)\s*$")
 
 
@@ -525,24 +526,48 @@ def parse_reset(text, tz_name, now=None):
     return best
 
 
+def parse_limit(line):
+    """One "Current week (all models): 63% used · day 7 of 7 · resets ..." line.
+
+    Segments split on the middle dot. An unrecognised segment is skipped, so a
+    new one does not drop the whole limit.
+    """
+    parts = [part.strip() for part in line.split("\u00b7")]
+    head = _LIMIT_HEAD.match(parts[0])
+    if not head:
+        return None
+    reset, tz, day, days = "", "", None, None
+    for part in parts[1:]:
+        m = _LIMIT_DAY.match(part)
+        if m:
+            day, days = int(m.group("day")), int(m.group("days"))
+            continue
+        m = _LIMIT_RESET.match(part)
+        if m:
+            reset = m.group("reset").strip()
+    tzm = _TZ_SUFFIX.search(reset)
+    if tzm:
+        tz, reset = tzm.group(1), reset[: tzm.start()].strip()
+    scope = head.group("scope")
+    return {
+        "scope": "session" if scope == "session" else "week",
+        "label": "Current session" if scope == "session" else (head.group("model") or "week"),
+        "percent": int(head.group("pct")),
+        "reset": reset,
+        "tz": tz,
+        "reset_ts": parse_reset(reset, tz),
+        "day": day,
+        "days": days,
+    }
+
+
 def parse_usage(text):
     session, weekly, extra, in_extra = None, [], [], False
     for raw in text.splitlines():
         line = raw.rstrip()
-        m = _LIMIT.match(line.strip())
-        if m:
-            reset, tz = m.group("reset") or "", ""
-            tzm = _TZ_SUFFIX.search(reset)
-            if tzm:
-                tz, reset = tzm.group(1), reset[: tzm.start()].strip()
-            limit = {
-                "label": "Current session" if m.group("scope") == "session" else (m.group("model") or "week"),
-                "percent": int(m.group("pct")),
-                "reset": reset,
-                "tz": tz,
-                "reset_ts": parse_reset(reset, tz),
-            }
-            if m.group("scope") == "session":
+        limit = parse_limit(line.strip())
+        if limit:
+            if limit.pop("scope") == "session":
                 session = limit
             else:
                 weekly.append(limit)

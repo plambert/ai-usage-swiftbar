@@ -246,17 +246,25 @@ def when(ts):
                               clock_part, "am" if t.tm_hour < 12 else "pm")
 
 
+def limit_window(limit):
+    """The window length in seconds, from Claude's own day count when it gives one."""
+    days = limit.get("days")
+    if isinstance(days, int) and days > 0:
+        return days * 86400
+    return WEEK_SECONDS
+
+
 def week_start(limit, usage):
-    """When this week began.
+    """When this window began.
 
     The daemon reports the last observed reset per label. Without one, work
-    back a full week from the upcoming reset.
+    back a full window from the upcoming reset.
     """
     recorded = ((usage or {}).get("weekly_resets") or {}).get(limit.get("label"))
     if isinstance(recorded, dict) and recorded.get("reset_ts") is not None:
         return recorded["reset_ts"]
     if limit.get("reset_ts") is not None:
-        return limit["reset_ts"] - WEEK_SECONDS
+        return limit["reset_ts"] - limit_window(limit)
     return None
 
 
@@ -272,10 +280,12 @@ def weekly_tooltip(limit, usage, now):
     start = week_start(limit, usage)
     if start is None:
         return None
-    elapsed = min(max(now - start, 0.0), WEEK_SECONDS)
-    expected = 100.0 * elapsed / WEEK_SECONDS
+    window = limit_window(limit)
+    elapsed = min(max(now - start, 0.0), window)
+    expected = 100.0 * elapsed / window
     delta = limit["percent"] - expected
-    head = "%.1f of 7 days in, %d%% expected" % (elapsed / 86400.0, round(expected))
+    head = "%.1f of %d days in, %d%% expected" % (elapsed / 86400.0,
+                                                  round(window / 86400.0), round(expected))
     if abs(delta) <= ON_TRACK_POINTS:
         return "%s - on track" % head
     if delta < 0:

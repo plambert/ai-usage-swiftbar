@@ -367,6 +367,55 @@ class ParseResetTests(unittest.TestCase):
         self.assertIsNotNone(usage["session"]["reset_ts"])
 
 
+class ParseLimitTests(unittest.TestCase):
+    ALL = ("Current week (all models): 63% used \u00b7 day 7 of 7 "
+           "\u00b7 resets Dec 12 at 9am (America/Los_Angeles)")
+    FABLE = "Current week (Fable): 42% used \u00b7 resets Dec 12 at 9am (America/Los_Angeles)"
+
+    def test_day_segment_before_the_reset(self):
+        got = daemon.parse_limit(self.ALL)
+        self.assertEqual(got["label"], "all models")
+        self.assertEqual(got["percent"], 63)
+        self.assertEqual((got["day"], got["days"]), (7, 7))
+        self.assertEqual(got["reset"], "Dec 12 at 9am")
+        self.assertEqual(got["tz"], "America/Los_Angeles")
+        self.assertIsNotNone(got["reset_ts"])
+
+    def test_no_day_segment(self):
+        got = daemon.parse_limit(self.FABLE)
+        self.assertEqual((got["label"], got["percent"]), ("Fable", 42))
+        self.assertEqual((got["day"], got["days"]), (None, None))
+        self.assertEqual(got["reset"], "Dec 12 at 9am")
+
+    def test_unknown_segment_is_skipped(self):
+        line = ("Current week (all models): 50% used \u00b7 day 3 of 7 "
+                "\u00b7 something new \u00b7 resets Dec 12 at 9am (America/Los_Angeles)")
+        got = daemon.parse_limit(line)
+        self.assertEqual(got["percent"], 50)
+        self.assertEqual(got["reset"], "Dec 12 at 9am")
+
+    def test_no_segments_at_all(self):
+        got = daemon.parse_limit("Current week (all models): 5% used")
+        self.assertEqual((got["percent"], got["reset"], got["tz"]), (5, "", ""))
+        self.assertIsNone(got["reset_ts"])
+
+    def test_session_scope(self):
+        got = daemon.parse_limit("Current session: 9% used \u00b7 resets Dec 11 at 2pm (America/Los_Angeles)")
+        self.assertEqual(got["scope"], "session")
+        self.assertEqual(got["label"], "Current session")
+
+    def test_other_lines_do_not_match(self):
+        self.assertIsNone(daemon.parse_limit("You are currently using your subscription"))
+        self.assertIsNone(daemon.parse_limit("Last 7d \u00b7 5341 requests \u00b7 11 sessions"))
+
+    def test_parse_usage_keeps_both_weekly_limits(self):
+        usage = daemon.parse_usage("%s\n%s\n" % (self.ALL, self.FABLE))
+        self.assertIsNone(usage["session"])
+        self.assertEqual([(w["label"], w["percent"]) for w in usage["weekly"]],
+                         [("all models", 63), ("Fable", 42)])
+        self.assertNotIn("scope", usage["weekly"][0])
+
+
 class WeeklyResetTests(unittest.TestCase):
     def test_newest_drop_per_label(self):
         history = [
